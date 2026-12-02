@@ -1,6 +1,10 @@
 import importlib.util
+import contextlib
+import io
 from pathlib import Path
+import types
 import unittest
+from unittest import mock
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'dotfiles.codespaces/skills/hal/scripts/hal.py'
 spec = importlib.util.spec_from_file_location('hal', SCRIPT)
@@ -46,6 +50,10 @@ class PaceTest(unittest.TestCase):
         self.assertFalse(fixed('codex', short=61).gate('work')[0])
         self.assertTrue(fixed('codex', short=99).gate('review')[0])
 
+    def test_review_ignores_pace_but_not_the_weekly_cap(self):
+        self.assertTrue(fixed('codex', week=99, days_to_reset=4).gate('review')[0])
+        self.assertFalse(fixed('codex', week=100, days_to_reset=4).gate('review')[0])
+
     def test_exhausted_week_opens_at_reset(self):
         available, _, opens = fixed('codex', week=100, days_to_reset=2).gate('work')
         self.assertFalse(available)
@@ -71,14 +79,72 @@ class RushTest(unittest.TestCase):
     def test_rush_needs_exhaustion_before_expiry(self):
         self.assertFalse(fixed('claude', week=20, days_to_reset=6, resets=1, expiry=NOW + DAY).rush)
 
-    def test_rush_skips_pace_and_allows_reset(self):
-        quota = fixed('claude', week=100, days_to_reset=6, resets=1)
-        self.assertTrue(quota.rush)
-        self.assertTrue(quota.gate('work')[0])
-        self.assertFalse(quota.gate('work', allow_reset=False)[0])
+    def test_rush_skips_pace(self):
+        self.assertFalse(fixed('claude', week=40, days_to_reset=6).gate('work')[0])
+        self.assertTrue(fixed('claude', week=40, days_to_reset=6, resets=1).gate('work')[0])
 
     def test_rush_keeps_coordinator_room(self):
         self.assertFalse(fixed('claude', short=81, week=20, days_to_reset=6, resets=1).gate('work')[0])
+
+
+class RenewTest(unittest.TestCase):
+    def renew(self, route, week, days_to_reset, resets, outcome=True, allowed=None, after=0, read_error=None):
+        quota = fixed(route, week=week, days_to_reset=days_to_reset, resets=resets)
+        quota.account = 'a'
+        keys = []
+
+        def consume(key):
+            keys.append(key)
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+
+        def read():
+            if read_error:
+                raise read_error
+            quota.ordinary_usage_allowed = allowed
+            quota.set_usage(0, NOW + 3600, after, NOW + days_to_reset * DAY, WEEK, resets - 1, float('inf'), NOW)
+        quota.consume_reset, quota.read_usage = consume, read
+        with mock.patch.object(hal.time, 'time', return_value=NOW), contextlib.redirect_stdout(io.StringIO()) as out:
+            quota.renew()
+        return quota, keys, out.getvalue()
+
+    def test_redeems_before_the_week_is_empty(self):
+        for route, resets in (('claude', 1), ('codex', 2)):
+            for week in (98, 100):
+                quota, keys, out = self.renew(route, week, 2, resets)
+                self.assertEqual((len(keys), quota.week_used), (1, 0))
+                self.assertIn('banked reset confirmed, week now 0%', out)
+                self.assertTrue(quota.gate('work')[0])
+
+    def test_keeps_the_reset(self):
+        for case in (('claude', 97, 2, 1), ('claude', 98, 1.49, 1), ('claude', 98, 2, 0), ('codex', 98, 2, 1)):
+            self.assertEqual(self.renew(*case)[1:], ([], ''), case)
+        self.assertEqual(len(self.renew('claude', 98, 1.5, 1)[1]), 1)
+
+    def test_one_key_per_account_and_week(self):
+        self.assertEqual(self.renew('codex', 98, 2, 2)[1], self.renew('codex', 100, 2, 2)[1])
+
+    def test_failed_reset_uses_the_new_reading(self):
+        quota, _, out = self.renew('claude', 100, 2, 1, outcome=RuntimeError('x'), after=100)
+        self.assertIn('banked reset attempted', out)
+        self.assertFalse(quota.gate('work')[0])
+        self.assertFalse(self.renew('claude', 98, 2, 1, read_error=OSError('x'))[0].gate('work')[0])
+        self.assertFalse(self.renew('codex', 98, 2, 2, allowed=False)[0].gate('review')[0])
+
+    def test_start_renews_every_route_and_status_none(self):
+        args = types.SimpleNamespace(role='implement', size='normal', security=False, prefer=None,
+                                     review_of=None, route='codex')
+        for run, renewed in ((lambda: hal.start(args, []), True), (hal.status, False)):
+            quota = {route: fixed(route) for route in hal.ROUTES}
+            for account in quota.values():
+                account.renew = mock.Mock()
+            with mock.patch.object(hal, 'load', return_value=quota), mock.patch.object(hal.os, 'execvp') as launch, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                launch.side_effect = SystemExit
+                with contextlib.suppress(SystemExit):
+                    run()
+            self.assertEqual([a.renew.called for a in quota.values()], [renewed] * 2)
 
 
 class RoutingTest(unittest.TestCase):

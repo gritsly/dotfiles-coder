@@ -11,7 +11,9 @@ Run the coordinator on Claude Opus with medium effort.
 
 ## Start workers through the router
 
-`HAL` below means `python3 <this skill's directory>/scripts/hal.py`. Give it the same permissions as Orca commands; it reads live Claude and Codex usage over the network. The router chooses the route, model, and effort, and runs Orca's `worker-start` with the options after `--`. Its first output line names the model, the route, and the skipped routes; Orca's receipt follows. The routing rules are in `README.md` next to this file; read it only to explain or change them. `HAL status` shows each route.
+For a new batch, bind its Orca Run before the first worker start. For an existing Run, keep its binding.
+
+`HAL` below means `python3 <this skill's directory>/scripts/hal.py`. Give it the same permissions as Orca commands; it reads live Claude and Codex usage over the network. The router chooses the route, model, and effort, and runs Orca's `worker-start` with the options after `--`. It first reports any banked reset it redeems. The next line names the model, the route, and the skipped routes; Orca's receipt follows. The routing rules are in `README.md` next to this file; read it only to explain or change them. `HAL status` shows each route.
 
 ```text
 HAL start --role plan|implement|research|review [--size small|normal|complex] [--security] [--prefer claude|codex] [--review-of MODEL:EFFORT] -- --spec-file <file> --worktree current [other worker-start options]
@@ -21,12 +23,23 @@ HAL start --role plan|implement|research|review [--size small|normal|complex] [-
 - `implement` and `research`: Opus, or Fable for `complex`.
 - `--security`: add it to `plan`, `implement`, or `research` when security hardening is necessary or is the main idea of the task. Mythos then takes the place of Fable.
 - Claude goes first. Codex takes the task when Claude is off, for example when Claude's 5-hour use is above 80 %. Claude reviews can run up to 90 %; the rest is for you.
-- `review`: `--review-of` takes `MODEL:EFFORT` from the implementer's first output line. The router picks a model of similar strength in the other family first.
+- `review`: `--review-of` takes `MODEL:EFFORT` from the route line of the implementer's start. The router picks a model of similar strength in the other family first.
 - `--size`: `small` for simple or mechanical work, `complex` for hard design or debugging.
 - Do not pass `--agent`. Pass `--prefer` only when the task clearly suits one model family. Pass `--model`, `--effort`, or `--route <route>` only when the user named them.
 - Exit code 3 means no route is available. When a limit gives a time, the last line is `hal: next opening <ISO time>`.
 
-When a worker stops on a quota limit, start the task again through the router. Retry once using the live quota check. If the provider reports the same limit again, report the discrepancy and the pending task.
+When a worker stops on a quota limit:
+
+1. Run `HAL status`. If the worker's route is available, continue its session with `orca orchestration send --to dispatch:<id>`.
+2. If not, start the task again through the router in the same worktree. Add to the spec: "You continue the work of another worker. Keep its uncommitted work, review it, and finish the task." Add the old worker's last report, without secrets. After the start succeeds, stop the old worker with `worker-stop`, so that only one worker edits the files.
+
+Retry once using the live quota check. If the provider reports the same limit again, report the discrepancy and the pending task.
+
+On a `needs-input` escalation, read the prompt with `orca orchestration worker-read --dispatch <id> --source terminal`. Ask the user about destructive or out-of-scope requests. For a tool or permission prompt within the task's scope, do not stop the worker:
+
+1. If the escalation shows an `orca orchestration approve` command, run it with a reason.
+2. Otherwise, get the live terminal handle from `worker-show` and send the key the prompt shows with `orca terminal send --terminal <handle> --text <key>`. Add `--enter` only if the prompt needs Enter.
+3. Run `worker-show` again. `observation.agentWait` is null when the prompt closed.
 
 ## Commit and push
 

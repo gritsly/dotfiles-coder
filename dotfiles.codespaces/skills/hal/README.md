@@ -15,7 +15,7 @@ Use one Claude subscription and one Codex subscription evenly and at a steady pa
 
 ## Weekly pace
 
-One pace line for both accounts, from each account's own reset time. It starts 24 hours ahead and reaches 100 % at the weekly refresh. In a seven-day window it starts at 12.5 %, reaches 18.8 % after 12 hours and 56.3 % at mid-week. An account above its line is off until the line reaches its use.
+One pace line for both accounts, from each account's own reset time. It starts 24 hours ahead and reaches 100 % at the weekly refresh. In a seven-day window it starts at 12.5 %, reaches 18.8 % after 12 hours and 56.3 % at mid-week. An account above its line is off for work until the line reaches its use. Reviews ignore the line, so finished work does not wait for its review; they use the 5-hour limits and the 100 % weekly cap.
 
 ## 5-hour start limits
 
@@ -36,12 +36,20 @@ An account rushes when:
 - twice the normal weekly rate would reach 100 % at least 60 hours before its refresh, and
 - it would reach 100 % before its first banked reset expires (Claude grants have `ends_at`, Codex credits have `expiresAt`).
 
-A rush account skips weekly pacing. It does not change the route order: Codex in rush would use its 5-hour window on work and then have no room for reviews. At 100 % weekly use, HAL reads usage again, checks rush again, and redeems one reset with a fixed key per account and week:
+A rush account skips weekly pacing. It does not change the route order: Codex in rush would use its 5-hour window on work and then have no room for reviews.
+
+Each `start` checks both accounts, also the one it does not use. It redeems one reset on each account that has:
+
+- at least 2 banked resets (Claude: 1),
+- less than 3 % of its week left (`RESET_LEFT`), and
+- at least 36 hours to its weekly refresh (`RESET_WINDOW_SECONDS`).
+
+The reset comes before 100 %, because at 100 % the Claude coordinator stops and cannot run HAL. `status` only reads. All attempts for one account and week use the same key:
 
 - Codex: `account/rateLimitResetCredit/consume`.
 - Claude: `POST /api/organizations/{org}/reset_rate_limits` with `{program: "cedar_ember", grant_id, request_id}`. Only grants that are usable now, not paused, and clear `seven_day` count.
 
-After the attempt, HAL reads usage again and starts only if the start limits pass.
+After the attempt, HAL reads usage again. If the read fails or Codex reports that ordinary usage is not allowed, the account is unavailable. If the coordinator stops before a `start` redeems the reset, reset the account by hand.
 
 ## Route order
 
@@ -77,7 +85,7 @@ A Codex model of similar strength reviews Claude work, or takes the work when Cl
 
 Astra stops at medium effort, because higher effort uses the Codex limits too quickly. A Claude review of Codex work uses Opus medium for Sol up to medium, Opus high for Sol high, Fable medium for Sol xhigh and above, and Fable high for Astra. The fallback reviewer in the same family uses the implementer's model and effort in a fresh session.
 
-The first output line of a start gives `--review-of MODEL:EFFORT` for the review.
+The route line of a start gives `--review-of MODEL:EFFORT` for the review.
 
 ## Pause
 

@@ -7,7 +7,8 @@
   hal.py status    Print the availability of each route.
 
 Claude does the work and Codex takes over when Claude is off. A review goes to a
-Codex or Claude model of similar strength in the other family first. Exit codes:
+Codex or Claude model of similar strength in the other family first. A start redeems a
+banked reset on any account that is almost out of weekly quota. Exit codes:
 Orca's worker-start code after a start, 3 when no route is available.
 """
 import argparse
@@ -31,6 +32,11 @@ WEEKLY_HEAD_START_SECONDS = 24 * 60 * 60
 # at least 60h before the refresh and before the first reset expires.
 MIN_RESET_LEAD_SECONDS = 60 * 60 * 60
 RUSH_PACE_MULTIPLIER = 2
+# A route with min_resets banked resets redeems one when less than RESET_LEFT percent of its
+# week is left, until RESET_WINDOW_SECONDS before the refresh. The coordinator stops at 100 %
+# and cannot start HAL, so the reset must come before that.
+RESET_LEFT = 3
+RESET_WINDOW_SECONDS = 36 * 60 * 60
 SONNET, OPUS, FABLE, MYTHOS = 'claude-sonnet-5-5', 'claude-opus-5-5', 'claude-fable-5-2', 'claude-mythos-5-2'
 SOL, ASTRA = 'gpt-6.2-sol', 'gpt-6.2-astra'
 CLAUDE_RANK = {SONNET: 0, OPUS: 1, FABLE: 2, MYTHOS: 3}
@@ -127,7 +133,7 @@ class Quota:
         self.rush = (resets >= self.min_resets and exhausted_at <= week_resets - MIN_RESET_LEAD_SECONDS
                      and exhausted_at <= reset_expiry)
 
-    def gate(self, kind, *, allow_reset=True):
+    def gate(self, kind):
         """Return (available, note, opens) for a 'work' or 'review' start; opens is when all blocks pass."""
         if self.error:
             return False, self.error, None
@@ -135,46 +141,39 @@ class Quota:
         blocks = []
         if short > limit:
             blocks.append((self.short_resets, f'5h {short:g}% > {limit}%, reopens {clock(self.short_resets)}'))
-        if week >= 100 and not (allow_reset and self.rush):
+        if week >= 100:
             blocks.append((self.week_resets, f'week {week:g}% exhausted, resets {clock(self.week_resets)}'))
-        elif week < 100 and week > self.weekly_pace and not self.rush:
+        elif kind != 'review' and week > self.weekly_pace and not self.rush:
             reopens = self.week_resets - self.pace_span * (1 - week / 100)
             blocks.append((reopens, f'week {week:g}% > pace {self.weekly_pace:.1f}%, reopens {clock(reopens)}'))
         if blocks:
             return False, f'{self.route} ' + '; '.join(note for _, note in blocks), max(t for t, _ in blocks)
-        if week >= 100:
-            return True, f'{self.route} week {week:g}% exhausted, banked reset available', None
         pace = f'pace {self.weekly_pace:.1f}%'
         if self.rush:
             pace = f'rush ({self.banked_resets} banked resets, 2x pace forecast)'
         return True, f'{self.route} 5h {short:g}%, week {week:g}%, {pace}', None
 
-    def redeem_week(self, kind):
-        """Use one banked reset on an exhausted week, then check the gate again."""
-        try:
-            self.read_usage()
-        except QUOTA_ERRORS:
-            return False, f'{self.route} could not refresh usage before banked reset', None
-        available, note, opens = self.gate(kind)
-        if not available or self.week_used < 100:
-            return available, note, opens
-
-        # Starts for the same account and exhausted week share one logical reset attempt.
+    def renew(self):
+        """Redeem one banked reset when the week is nearly used and the refresh is far enough away."""
+        if (self.error or self.week_used <= 100 - RESET_LEFT or self.banked_resets < self.min_resets
+                or self.week_resets - time.time() < RESET_WINDOW_SECONDS):
+            return
+        before = self.week_used
+        # Starts for the same account and week share one logical reset attempt.
         attempt = f'hal:weekly-reset:{self.account}:{self.week_resets}'
         try:
             confirmed = self.consume_reset(str(uuid.uuid5(uuid.NAMESPACE_URL, attempt)))
         except QUOTA_ERRORS:
             confirmed = False
-
         try:
             self.read_usage()
         except QUOTA_ERRORS:
-            return False, f'{self.route} could not verify usage after banked reset attempt', None
-        available, note, opens = self.gate(kind, allow_reset=False)
-        if not available or self.ordinary_usage_allowed is False:
-            return False, f'{self.route} usage unavailable after banked reset attempt ({note})', opens
-        reset_note = 'banked reset confirmed' if confirmed else 'usage available after reset attempt'
-        return True, f'{note}, {reset_note}', None
+            self.error = f'{self.route} could not verify usage after banked reset attempt'
+        if not self.error and self.ordinary_usage_allowed is False:
+            self.error = f'{self.route} usage unavailable after banked reset attempt'
+        after = self.error or f'week now {self.week_used:g}%'
+        print(f"hal: {self.route} week {before:g}%, banked reset "
+              f"{'confirmed' if confirmed else 'attempted'}, {after}", flush=True)
 
 
 class Codex(Quota):
@@ -235,8 +234,8 @@ class Claude(Quota):
         return result.get('result') == 'reset'
 
 
-def load(routes):
-    return {route: Claude(route) if route == 'claude' else Codex(route) for route in dict.fromkeys(routes)}
+def load():
+    return {'claude': Claude('claude'), 'codex': Codex('codex')}
 
 
 def level(model, effort):
@@ -300,19 +299,20 @@ def start(args, given):
     if '--agent' in given or '--terminal' in given:
         sys.exit('hal: the router chooses the agent; remove --agent or --terminal')
     if args.role == 'review' and not args.review_of:
-        sys.exit('hal: a review needs --review-of MODEL:EFFORT from the implementer\'s first output line')
+        sys.exit('hal: a review needs --review-of MODEL:EFFORT from the route line of the implementer\'s start')
     if args.security and args.role == 'review':
         sys.exit('hal: --security does not apply to a review; --review-of sets the model')
     routes = candidates(args.role, args.size, args.security, args.prefer, args.review_of)
     if args.route:
         routes = [r for r in routes if r[0] == args.route]
-    quota = load(route for route, _, _ in routes)
+    # Every route: the coordinator's Claude account needs its reset even on --route codex.
+    quota = load()
+    for account in quota.values():
+        account.renew()
     kind = 'review' if args.role == 'review' else 'work'
     skipped, openings = [], []
     for route, model, effort in routes:
         available, note, opens = quota[route].gate(kind)
-        if available and quota[route].week_used >= 100:
-            available, note, opens = quota[route].redeem_week(kind)
         if not available:
             skipped.append(note)
             openings += [opens] if opens else []
@@ -330,7 +330,7 @@ def start(args, given):
 
 
 def status():
-    quota = load(ROUTES)
+    quota = load()
     for route in ROUTES:
         gates = {kind: quota[route].gate(kind) for kind in ('work', 'review')}
         notes = dict.fromkeys(note for _, note, _ in gates.values())
