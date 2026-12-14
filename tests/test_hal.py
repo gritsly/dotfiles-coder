@@ -184,7 +184,7 @@ class RoutingTest(unittest.TestCase):
                          ('claude', hal.OPUS, 'high'))
         self.assertEqual(hal.candidates('review', 'normal', False, None, 'gpt-6.2-sol:xhigh')[0],
                          ('claude', hal.FABLE, 'medium'))
-        self.assertEqual(hal.candidates('review', 'normal', False, None, 'gpt-6.2-astra:medium')[0],
+        self.assertEqual(hal.candidates('review', 'normal', False, None, 'gpt-6.3-astra:medium')[0],
                          ('claude', hal.FABLE, 'high'))
 
     def test_launch_options(self):
