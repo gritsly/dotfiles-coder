@@ -73,9 +73,9 @@ Each size gives a model of similar strength on each route, so a reviewer with th
 
 | Size | Claude | Codex | Agy Gemini | Agy Claude |
 | --- | --- | --- | --- | --- |
-| `small` | Opus, medium | Sol, medium | `gemini-4-hydrogen-medium` | `claude-opus-5-5-medium` |
-| `normal` | Opus, high | Sol, high | `gemini-4-hydrogen-high` | `claude-opus-5-5-high` |
-| `complex` | Fable, medium | Sol, xhigh | `gemini-4-neon-medium` | none |
+| `small` | Opus, medium | Sol, low | `gemini-4-hydrogen-medium` | `claude-opus-5-5-medium` |
+| `normal` | Opus, high | Sol, medium | `gemini-4-hydrogen-high` | `claude-opus-5-5-high` |
+| `complex` | Fable, medium | Sol, high | `gemini-4-neon-medium` | none |
 | `frontier` | Fable, high | Astra, medium | `gemini-4-neon-high` | none |
 
 `--security` puts Mythos in the place of Fable. Astra stops at medium effort, because higher effort uses the Codex limits too quickly. Antigravity model IDs carry the effort, so Switchboard passes no `--effort` for them. A route with no model for the size is skipped.

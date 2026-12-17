@@ -47,7 +47,7 @@ SIZES = ['small', 'normal', 'complex', 'frontier']
 # carry the effort, and Antigravity has no Fable, so agy-claude stops at normal.
 MODELS = {
     'claude': [(OPUS, 'medium'), (OPUS, 'high'), (FABLE, 'medium'), (FABLE, 'high')],
-    'codex': [(SOL, 'medium'), (SOL, 'high'), (SOL, 'xhigh'), (ASTRA, 'medium')],
+    'codex': [(SOL, 'low'), (SOL, 'medium'), (SOL, 'high'), (ASTRA, 'medium')],
     'agy': [('gemini-4-hydrogen-medium', None), ('gemini-4-hydrogen-high', None),
             ('gemini-4-neon-medium', None), ('gemini-4-neon-high', None)],
     'agy-claude': [('claude-opus-5-5-medium', None), ('claude-opus-5-5-high', None)],
