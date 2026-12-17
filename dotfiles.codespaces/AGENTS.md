@@ -6,6 +6,7 @@
 ## Think Before Acting
 - State material assumptions before changing code. If uncertain, ask.
 - Present material alternatives; don't pick silently.
+- In a Switchboard Run where the user turned on "Decide and continue", that rule of the switchboard skill replaces the two rules above: apply the recommended option, record it, and ask in bulk at a blocker or milestone.
 - Prefer simpler approaches; push back when warranted.
 - Do not claim correctness you have not verified.
 
@@ -54,5 +55,5 @@ Scaffolding means project workflow assets: skills, subagents, hooks, and plans u
 
 ## Session Scope
 - Work in the current session by default. Do not start workers or discover subscription accounts at session startup or for ordinary coding and review.
-- When the user invokes `hal` or explicitly asks to orchestrate a task with Orca workers, load that skill. The current session coordinates that task.
+- When the user invokes `switchboard` or explicitly asks to orchestrate a task with Orca workers, load that skill. The current session coordinates that task.
 - Discussing, reviewing, installing, or editing orchestration configuration does not request a run. Dispatched workers keep their assigned role and do not become coordinators.

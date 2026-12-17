@@ -1,20 +1,22 @@
 #!/usr/bin/env python3
-"""HAL router: start Orca workers on Claude or Codex from live quota data.
+"""Switchboard router: start Orca workers on Claude, Codex, or Antigravity from live quota data.
 
-  hal.py start --role plan|implement|research|review [--size small|normal|complex]
-               [--security] [--prefer claude|codex] [--review-of MODEL:EFFORT]
-               [--route claude|codex] -- <worker-start options without --agent>
-  hal.py status    Print the availability of each route.
+  switchboard.py start --role plan|implement|research|review [--size small|normal|complex|frontier]
+                       [--security] [--prefer claude|codex|gemini] [--review-of ROUTE]
+                       [--route ROUTE] -- <worker-start options without --agent>
+  switchboard.py status    Print the availability of each route and the work order.
 
-Claude does the work and Codex takes over when Claude is off. A review goes to a
-Codex or Claude model of similar strength in the other family first. A start redeems a
-banked reset on any account that is almost out of weekly quota. Exit codes:
-Orca's worker-start code after a start, 3 when no route is available.
+Work goes to the route with the most weekly spare capacity (ties: claude, codex, agy).
+A review goes to another model family, ranked the same way. A start redeems a banked
+reset on any account that is almost out of weekly quota. Exit codes: Orca's
+worker-start code after a start, 3 when no route is available.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 import json
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -24,8 +26,9 @@ import urllib.error
 import urllib.request
 import uuid
 
-# 5h start limits in percent. Claude keeps room for the coordinator; both keep room to review the other.
-START_LIMIT_5H = {'claude': {'work': 80, 'review': 90}, 'codex': {'work': 60, 'review': 99}}
+# 5h start limits in percent. Claude keeps room for the coordinator; the others keep room for reviews.
+START_LIMIT_5H = {'claude': {'work': 80, 'review': 90}}
+OTHER_START_LIMIT_5H = {'work': 60, 'review': 99}
 # The pace line starts 24h ahead and reaches 100 % at the weekly refresh.
 WEEKLY_HEAD_START_SECONDS = 24 * 60 * 60
 # Rush needs min_resets banked resets and a 2x pace forecast that reaches 100 %
@@ -34,19 +37,32 @@ MIN_RESET_LEAD_SECONDS = 60 * 60 * 60
 RUSH_PACE_MULTIPLIER = 2
 # A route with min_resets banked resets redeems one when less than RESET_LEFT percent of its
 # week is left, until RESET_WINDOW_SECONDS before the refresh. The coordinator stops at 100 %
-# and cannot start HAL, so the reset must come before that.
+# and cannot start Switchboard, so the reset must come before that.
 RESET_LEFT = 3
 RESET_WINDOW_SECONDS = 36 * 60 * 60
-SONNET, OPUS, FABLE, MYTHOS = 'claude-sonnet-5-5', 'claude-opus-5-5', 'claude-fable-5-2', 'claude-mythos-5-2'
+OPUS, FABLE, MYTHOS = 'claude-opus-5-5', 'claude-fable-5-2', 'claude-mythos-5-2'
 SOL, ASTRA = 'gpt-6.2-sol', 'gpt-6.3-astra'
-CLAUDE_RANK = {SONNET: 0, OPUS: 1, FABLE: 2, MYTHOS: 3}
-EFFORTS = {'low': 0, 'medium': 1, 'high': 2, 'xhigh': 3, 'max': 4, 'ultra': 5}
-WORK_MODELS = {'small': (OPUS, 'medium'), 'normal': (OPUS, 'high'), 'complex': (FABLE, 'medium')}
-PLAN_MODELS = {'small': (OPUS, 'high'), 'normal': (FABLE, 'medium'), 'complex': (FABLE, 'high')}
-ROUTES = ['claude', 'codex']
+SIZES = ['small', 'normal', 'complex', 'frontier']
+# (model, effort) of similar strength per route, one per size in SIZES. Antigravity model IDs
+# carry the effort, and Antigravity has no Fable, so agy-claude stops at normal.
+MODELS = {
+    'claude': [(OPUS, 'medium'), (OPUS, 'high'), (FABLE, 'medium'), (FABLE, 'high')],
+    'codex': [(SOL, 'low'), (SOL, 'medium'), (SOL, 'high'), (ASTRA, 'medium')],
+    'agy': [('gemini-4-hydrogen-medium', None), ('gemini-4-hydrogen-high', None),
+            ('gemini-4-neon-medium', None), ('gemini-4-neon-high', None)],
+    'agy-claude': [('claude-opus-5-5-medium', None), ('claude-opus-5-5-high', None)],
+}
+ROUTES = list(MODELS)  # tie-break order
+AGENT = {'claude': 'claude', 'codex': 'codex', 'agy': 'antigravity', 'agy-claude': 'antigravity'}
+FAMILY = {'claude': 'claude', 'codex': 'codex', 'agy': 'gemini', 'agy-claude': 'claude'}
+# Its limits are too low for work, so automatic routing uses it only for reviews.
+REVIEW_ONLY = {'agy-claude'}
+AGY_GROUPS = {'Gemini Models': 'agy', 'Claude and GPT models': 'agy-claude'}
 ORCA = os.environ.get('ORCA_CLI_COMMAND') or 'orca'
-CLAUDE_API = os.environ.get('HAL_CLAUDE_API') or 'https://api.anthropic.com'
+CLAUDE_API = os.environ.get('SWITCHBOARD_CLAUDE_API') or 'https://api.anthropic.com'
 CLAUDE_DIR = Path(os.environ.get('CLAUDE_CONFIG_DIR') or Path.home() / '.claude')
+# Without CLAUDE_CONFIG_DIR, Claude Code keeps .claude.json in the home folder.
+CLAUDE_JSON = CLAUDE_DIR / '.claude.json' if os.environ.get('CLAUDE_CONFIG_DIR') else Path.home() / '.claude.json'
 
 
 def clock(epoch):
@@ -70,7 +86,7 @@ def codex_request(method, params=None):
         request['params'] = params
     try:
         for message in ({'id': 1, 'method': 'initialize',
-                         'params': {'clientInfo': {'name': 'hal', 'version': '1'}}},
+                         'params': {'clientInfo': {'name': 'switchboard', 'version': '1'}}},
                         {'method': 'initialized'}, request):
             process.stdin.write(json.dumps(message) + '\n')
         process.stdin.flush()
@@ -89,7 +105,7 @@ def codex_request(method, params=None):
 
 
 def claude_request(path, body=None):
-    """Call the Claude subscription API with Claude Code's OAuth token. HAL never refreshes it.
+    """Call the Claude subscription API with Claude Code's OAuth token. Switchboard never refreshes it.
 
     The server reports banked resets only to Claude Code, so the request uses its User-Agent."""
     token = json.loads((CLAUDE_DIR / '.credentials.json').read_text())['claudeAiOauth']['accessToken']
@@ -132,12 +148,19 @@ class Quota:
         exhausted_at = now + span * max(0, 100 - week_used) / (100 * RUSH_PACE_MULTIPLIER)
         self.rush = (resets >= self.min_resets and exhausted_at <= week_resets - MIN_RESET_LEAD_SECONDS
                      and exhausted_at <= reset_expiry)
+        self.spare = (100 if self.rush else self.weekly_pace) - week_used
+
+    @property
+    def priority(self):
+        """Weekly spare in whole points, so near ties keep the ROUTES order."""
+        return float('-inf') if self.error else round(self.spare)
 
     def gate(self, kind):
         """Return (available, note, opens) for a 'work' or 'review' start; opens is when all blocks pass."""
         if self.error:
             return False, self.error, None
-        short, week, limit = self.short_used, self.week_used, START_LIMIT_5H[self.route][kind]
+        short, week = self.short_used, self.week_used
+        limit = START_LIMIT_5H.get(self.route, OTHER_START_LIMIT_5H)[kind]
         blocks = []
         if short > limit:
             blocks.append((self.short_resets, f'5h {short:g}% > {limit}%, reopens {clock(self.short_resets)}'))
@@ -151,7 +174,7 @@ class Quota:
         pace = f'pace {self.weekly_pace:.1f}%'
         if self.rush:
             pace = f'rush ({self.banked_resets} banked resets, 2x pace forecast)'
-        return True, f'{self.route} 5h {short:g}%, week {week:g}%, {pace}', None
+        return True, f'{self.route} 5h {short:g}%, week {week:g}%, spare {self.spare:+.0f}, {pace}', None
 
     def renew(self):
         """Redeem one banked reset when the week is nearly used and the refresh is far enough away."""
@@ -160,7 +183,7 @@ class Quota:
             return
         before = self.week_used
         # Starts for the same account and week share one logical reset attempt.
-        attempt = f'hal:weekly-reset:{self.account}:{self.week_resets}'
+        attempt = f'switchboard:weekly-reset:{self.account}:{self.week_resets}'
         try:
             confirmed = self.consume_reset(str(uuid.uuid5(uuid.NAMESPACE_URL, attempt)))
         except QUOTA_ERRORS:
@@ -172,7 +195,7 @@ class Quota:
         if not self.error and self.ordinary_usage_allowed is False:
             self.error = f'{self.route} usage unavailable after banked reset attempt'
         after = self.error or f'week now {self.week_used:g}%'
-        print(f"hal: {self.route} week {before:g}%, banked reset "
+        print(f"switchboard: {self.route} week {before:g}%, banked reset "
               f"{'confirmed' if confirmed else 'attempted'}, {after}", flush=True)
 
 
@@ -222,7 +245,7 @@ class Claude(Quota):
         usable = (program.get('eligible') and (epoch(program.get('cooldown_until')) or 0) <= time.time() and grant
                   and grant.get('usable_now') and not grant.get('paused')
                   and 'seven_day' in grant.get('clears', []))
-        self.account = json.loads((CLAUDE_DIR / '.claude.json').read_text())['oauthAccount']['organizationUuid']
+        self.account = json.loads(CLAUDE_JSON.read_text())['oauthAccount']['organizationUuid']
         self.set_usage(short['utilization'], epoch(short['resets_at']), week['utilization'],
                        epoch(week['resets_at']), 7 * 24 * 60 * 60,
                        grant['resets_left'] if usable else 0,
@@ -234,108 +257,130 @@ class Claude(Quota):
         return result.get('result') == 'reset'
 
 
+class Agy(Quota):
+    """One paid Antigravity model group. It has no banked resets."""
+
+    def __init__(self, route, bucket):
+        self.bucket = bucket
+        super().__init__(route)
+
+    def read_usage(self):
+        now = time.time()
+        used = {w: 100 * (1 - self.bucket[w]['remaining_fraction']) for w in ('5h', 'weekly')}
+        # The CLI omits reset_time on an unused bucket.
+        self.set_usage(used['5h'], epoch(self.bucket['5h'].get('reset_time')) or now + 5 * 60 * 60,
+                       used['weekly'], epoch(self.bucket['weekly'].get('reset_time')) or now + 7 * 24 * 60 * 60,
+                       7 * 24 * 60 * 60, 0, float('inf'))
+
+    def renew(self):
+        pass
+
+
+def probe_agy():
+    """Return {route: bucket windows} for each paid Antigravity group; {} when absent, signed out, or free."""
+    agy = shutil.which('agy')
+    if not agy:
+        return {}
+    try:
+        reply = subprocess.run([agy, 'usage', '--json'], capture_output=True, text=True, timeout=30)
+        groups = json.loads(reply.stdout)['command']['data']['groups'] if reply.returncode == 0 else []
+    except QUOTA_ERRORS:
+        return {}
+    found = {}
+    for group in groups:
+        buckets = {b.get('window'): b for b in group.get('buckets') or []}
+        if group.get('name') in AGY_GROUPS and all(
+                isinstance((buckets.get(w) or {}).get('remaining_fraction'), (int, float)) for w in ('5h', 'weekly')):
+            found[AGY_GROUPS[group['name']]] = buckets
+    return found
+
+
 def load():
-    return {'claude': Claude('claude'), 'codex': Codex('codex')}
+    """Read every configured route in parallel."""
+    with ThreadPoolExecutor(3) as pool:
+        claude, codex, agy = pool.submit(Claude, 'claude'), pool.submit(Codex, 'codex'), pool.submit(probe_agy)
+        quota = {'claude': claude.result(), 'codex': codex.result()}
+        quota.update({route: Agy(route, buckets) for route, buckets in agy.result().items()})
+    return quota
 
 
-def level(model, effort):
-    return CLAUDE_RANK.get(model, CLAUDE_RANK[OPUS]), EFFORTS.get(effort, EFFORTS['medium'])
+def candidates(role, prefer, review_of, quota, route=None):
+    """Return routes in start order: the most weekly spare first, the preferred family before the rest.
 
-
-def codex_peer(model, effort):
-    """Codex model of similar strength. Astra stops at medium effort to save the Codex limits."""
-    if level(model, effort) <= level(OPUS, 'medium'):
-        return SOL, 'medium'
-    if level(model, effort) < level(FABLE, 'medium'):
-        return SOL, 'high'
-    if level(model, effort) < level(FABLE, 'high'):
-        return SOL, 'xhigh'
-    return ASTRA, 'medium'
-
-
-def claude_peer(model, effort):
-    """Claude model of similar strength for Codex work."""
-    if 'astra' in model:
-        return FABLE, 'high'
-    if EFFORTS.get(effort, 1) >= EFFORTS['xhigh']:
-        return FABLE, 'medium'
-    return OPUS, 'high' if EFFORTS.get(effort, 1) >= EFFORTS['high'] else 'medium'
-
-
-def work_model(role, size, security):
-    """Plans run one step above work of the same size; security work uses Mythos in place of Fable."""
-    model, effort = (PLAN_MODELS if role == 'plan' else WORK_MODELS)[size]
-    return MYTHOS if security and model == FABLE else model, effort
-
-
-def candidates(role, size, security, prefer, review_of):
-    """Return (route, model, effort) in start order."""
+    An explicit route skips the ranking and the review-only rule."""
+    if route:
+        routes = [route]
+    else:
+        routes = [r for r in ROUTES if r in quota and (role == 'review' or r not in REVIEW_ONLY)]
     if role == 'review':
-        model, _, effort = review_of.partition(':')
-        effort = effort or 'medium'
-        if model.startswith('claude-'):
-            return [('codex', *codex_peer(model, effort)), ('claude', model, effort)]
-        return [('claude', *claude_peer(model, effort)), ('codex', model, effort)]
-    model, effort = work_model(role, size, security)
-    order = [('claude', model, effort), ('codex', *codex_peer(model, effort))]
-    return order[::-1] if prefer == 'codex' else order
+        routes = [r for r in routes if FAMILY[r] != FAMILY[review_of]]
+    # sorted() is stable with reverse=True, so ties keep the ROUTES order.
+    return sorted(routes, key=lambda r: (FAMILY[r] == prefer, quota[r].priority if r in quota else 0),
+                  reverse=True)
 
 
-def launch_options(route, model, effort, given):
-    """Return the agent options and the model and effort the worker gets."""
+def launch_options(route, level, security, given):
+    """Return the agent options and the model the worker gets; security work uses Mythos in place of Fable."""
+    model, effort = MODELS[route][level]
+    if security and model == FABLE:
+        model = MYTHOS
+    options = ['--agent', AGENT[route]]
     if '--model' in given:
-        model, effort = given[given.index('--model') + 1], 'medium'
-    if '--effort' in given:
-        effort = given[given.index('--effort') + 1]
-    options = ['--agent', route]
-    if '--model' not in given:
-        options += ['--model', model]
-        if '--effort' not in given:
-            options += ['--effort', effort]
-    return options, model, effort
+        return options, given[given.index('--model') + 1]
+    options += ['--model', model]
+    if effort and '--effort' not in given:
+        options += ['--effort', effort]
+    return options, model
 
 
 def start(args, given):
     if '--agent' in given or '--terminal' in given:
-        sys.exit('hal: the router chooses the agent; remove --agent or --terminal')
+        sys.exit('switchboard: the router chooses the agent; remove --agent or --terminal')
     if args.role == 'review' and not args.review_of:
-        sys.exit('hal: a review needs --review-of MODEL:EFFORT from the route line of the implementer\'s start')
-    if args.security and args.role == 'review':
-        sys.exit('hal: --security does not apply to a review; --review-of sets the model')
-    routes = candidates(args.role, args.size, args.security, args.prefer, args.review_of)
-    if args.route:
-        routes = [r for r in routes if r[0] == args.route]
-    # Every route: the coordinator's Claude account needs its reset even on --route codex.
+        sys.exit("switchboard: a review needs --review-of ROUTE from the route line of the implementer's start")
     quota = load()
+    # Every account: the coordinator's Claude account needs its reset even when another route works.
     for account in quota.values():
         account.renew()
     kind = 'review' if args.role == 'review' else 'work'
+    level = SIZES.index(args.size)
     skipped, openings = [], []
-    for route, model, effort in routes:
+    for route in candidates(args.role, args.prefer, args.review_of, quota, args.route):
+        if route not in quota:
+            skipped.append(f'{route} not configured')
+            continue
+        if level >= len(MODELS[route]):
+            skipped.append(f'{route} has no model for this size')
+            continue
         available, note, opens = quota[route].gate(kind)
         if not available:
             skipped.append(note)
             openings += [opens] if opens else []
             continue
-        options, model, effort = launch_options(route, model, effort, given)
-        hint = f' (review with --review-of {model}:{effort})' if kind == 'work' else ''
-        print(f'hal: {model}:{effort} on {route}{hint}; {note}'
+        options, model = launch_options(route, level, args.security, given)
+        hint = f' (review with --review-of {route} --size {args.size})' if kind == 'work' else ''
+        print(f'switchboard: {model} on {route}{hint}; {note}'
               + (f"; skipped: {'; '.join(skipped)}" if skipped else ''), flush=True)
         command = [ORCA, 'orchestration', 'worker-start', *options, *given]
         os.execvp(command[0], command)
-    print(f"hal: no route available; {'; '.join(skipped)}")
+    print(f"switchboard: no route available; {'; '.join(skipped)}")
     if openings:
-        print('hal: next opening ' + datetime.fromtimestamp(min(openings)).astimezone().isoformat(timespec='seconds'))
+        print('switchboard: next opening '
+              + datetime.fromtimestamp(min(openings)).astimezone().isoformat(timespec='seconds'))
     sys.exit(3)
 
 
 def status():
     quota = load()
     for route in ROUTES:
+        if route not in quota:
+            print(f'{route}: not configured')
+            continue
         gates = {kind: quota[route].gate(kind) for kind in ('work', 'review')}
         notes = dict.fromkeys(note for _, note, _ in gates.values())
         print(', '.join(f"{kind} {'ok' if gate[0] else 'off'}" for kind, gate in gates.items())
-              + ': ' + '; '.join(notes))
+              + ': ' + '; '.join(notes) + ('; automatic: review only' if route in REVIEW_ONLY else ''))
+    print('work order: ' + ', '.join(candidates('implement', None, None, quota)))
 
 
 def main():
@@ -343,10 +388,10 @@ def main():
     commands = parser.add_subparsers(dest='command', required=True)
     begin = commands.add_parser('start')
     begin.add_argument('--role', choices=['plan', 'implement', 'research', 'review'], required=True)
-    begin.add_argument('--size', choices=['small', 'normal', 'complex'], default='normal')
+    begin.add_argument('--size', choices=SIZES, default='normal')
     begin.add_argument('--security', action='store_true')
-    begin.add_argument('--prefer', choices=ROUTES)
-    begin.add_argument('--review-of', metavar='MODEL:EFFORT')
+    begin.add_argument('--prefer', choices=sorted(set(FAMILY.values())))
+    begin.add_argument('--review-of', choices=ROUTES, metavar='ROUTE')
     begin.add_argument('--route', choices=ROUTES)
     begin.add_argument('given', nargs=argparse.REMAINDER)
     commands.add_parser('status')
