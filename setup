@@ -73,13 +73,14 @@ install_git_identity() {
     fi
 }
 
-install_hal_skill() {
-    local skill_dir="$CLAUDE_CONFIG_DIR/skills/hal"
+install_switchboard_skill() {
+    local skill_dir="$CLAUDE_CONFIG_DIR/skills/switchboard"
 
     mkdir -p "$CLAUDE_CONFIG_DIR/skills"
-    rm -rf "$skill_dir"
-    cp -R "$DOTFILES_DIR/skills/hal" "$skill_dir"
-    chmod 0755 "$skill_dir/scripts/hal.py"
+    # Remove the earlier name of this skill.
+    rm -rf "$CLAUDE_CONFIG_DIR/skills/hal" "$skill_dir"
+    cp -R "$DOTFILES_DIR/skills/switchboard" "$skill_dir"
+    chmod 0755 "$skill_dir/scripts/switchboard.py"
 }
 
 install_zsh_user_config() {
@@ -142,6 +143,6 @@ initialize_orca_workspace_instance
 install_agent_instructions
 setup_local_bin
 install_git_identity
-install_hal_skill
+install_switchboard_skill
 install_zsh_user_config
 install_ssh_config
