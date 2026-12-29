@@ -7,7 +7,7 @@ description: Apply the user's subscription routing and review policy when the us
 
 Switchboard adds the user's subscription policy to Orca's `orchestration` skill. Load that skill and follow its version-matched guide for every Orca command, but start workers only through Switchboard's router. If the harness omits the skill, read `~/.agents/skills/orchestration/SKILL.md`. A session with Task and Dispatch IDs is a worker: follow its preamble, not Switchboard.
 
-Run the coordinator on Claude Opus with medium effort.
+Run the coordinator on Claude Sonnet with medium effort.
 
 ## Start workers through the router
 
@@ -16,15 +16,15 @@ For a new batch, bind its Orca Run before the first worker start. For an existin
 `Switchboard` below means `python3 <this skill's directory>/scripts/switchboard.py`. Give it the same permissions as Orca commands; it reads live Claude, Codex, and Antigravity usage over the network. The router chooses the route, model, and effort, and runs Orca's `worker-start` with the options after `--`. It first reports any banked reset it redeems. The next line names the model, the route, and the skipped routes; Orca's receipt follows. The routing rules are in `README.md` next to this file; read it only to explain or change them. `Switchboard status` shows each route and the work order.
 
 ```text
-Switchboard start --role plan|implement|research|review [--size small|normal|complex|frontier] [--security] [--prefer claude|codex|gemini] [--review-of ROUTE] -- --spec-file <file> --worktree current [other worker-start options]
+Switchboard start --role plan|implement|research|review [--size small|normal|complex] [--prefer claude|codex|gemini] [--review-of ROUTE] -- --spec-file <file> --worktree current [other worker-start options]
 ```
 
+- Never use Antigravity on a free plan. Start it only through the router: do not run `agy` prompts or start `antigravity` workers yourself. Before you `send` to an Antigravity worker, run `Switchboard status`; if it shows `not configured`, do not send.
 - Routes: `claude`, `codex`, and, when Antigravity is signed in on a paid plan, `agy` (Gemini) and `agy-claude` (review only). Work goes to the route with the most weekly spare capacity; ties go to Claude.
-- `plan`: the first step of a big project that needs a lot of research and planning. Give it the size of the hardest work it plans. The planner writes the plan to `plan.md` in the plan folder that the workspace instructions name: tasks with scope, size, dependencies, and acceptance checks. Review the plan, then start workers on its tasks.
+- `plan`: the first step of a big project that needs a lot of research and planning. Give it the size of the hardest work it plans; the router runs the planner one tier higher. The planner writes the plan to `plan.md` in the plan folder that the workspace instructions name: tasks with scope, size, dependencies, and acceptance checks. Review the plan, then start workers on its tasks.
 - `implement` and `research`: standard work.
-- `--security`: add it when security hardening is necessary or is the main idea of the task. Mythos then takes the place of Fable on Claude.
 - `review`: `--review-of` takes the route from the route line of the implementer's start; pass the same `--size`. The router picks another model family.
-- `--size`: `small` for simple or mechanical work, `normal` for routine work, `complex` for hard design or debugging. Use `frontier` only when there is a really good reason, not for routine work; `agy-claude` has no frontier model.
+- `--size`: `small` for simple or mechanical work, `normal` for routine work, `complex` for hard design or debugging. Only `plan` reaches the top tier.
 - Do not pass `--agent`. Pass `--prefer` only when the task clearly suits one model family. Pass `--model`, `--effort`, or `--route <route>` only when the user named them.
 - Exit code 3 means no route is available. When a limit gives a time, the last line is `switchboard: next opening <ISO time>`.
 

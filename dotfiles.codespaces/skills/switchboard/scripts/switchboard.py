@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Switchboard router: start Orca workers on Claude, Codex, or Antigravity from live quota data.
 
-  switchboard.py start --role plan|implement|research|review [--size small|normal|complex|frontier]
-                       [--security] [--prefer claude|codex|gemini] [--review-of ROUTE]
+  switchboard.py start --role plan|implement|research|review [--size small|normal|complex]
+                       [--prefer claude|codex|gemini] [--review-of ROUTE]
                        [--route ROUTE] -- <worker-start options without --agent>
   switchboard.py status    Print the availability of each route and the work order.
 
@@ -40,17 +40,19 @@ RUSH_PACE_MULTIPLIER = 2
 # and cannot start Switchboard, so the reset must come before that.
 RESET_LEFT = 3
 RESET_WINDOW_SECONDS = 36 * 60 * 60
-OPUS, FABLE, MYTHOS = 'claude-opus-5-5', 'claude-fable-5-2', 'claude-mythos-5-2'
+SONNET, OPUS = 'claude-sonnet-5-6', 'claude-opus-5-6'
 SOL, ASTRA = 'gpt-6.2-sol', 'gpt-6.3-astra'
-SIZES = ['small', 'normal', 'complex', 'frontier']
-# (model, effort) of similar strength per route, one per size in SIZES. Antigravity model IDs
-# carry the effort, and Antigravity has no Fable, so agy-claude stops at normal.
+SIZES = ['small', 'normal', 'complex']
+# (model, effort) of similar strength per route: one per size in SIZES, then the top tier that
+# only the plan role reaches. Antigravity model IDs carry the effort. Antigravity has no Claude 5.6
+# models, and agy-claude has no top tier.
 MODELS = {
-    'claude': [(OPUS, 'medium'), (OPUS, 'high'), (FABLE, 'medium'), (FABLE, 'high')],
-    'codex': [(SOL, 'low'), (SOL, 'medium'), (SOL, 'high'), (ASTRA, 'medium')],
-    'agy': [('gemini-4-hydrogen-medium', None), ('gemini-4-hydrogen-high', None),
+    'claude': [(SONNET, 'medium'), (SONNET, 'high'), (OPUS, 'medium'), (OPUS, 'high')],
+    'codex': [(SOL, 'medium'), (SOL, 'high'), (ASTRA, 'medium'), (ASTRA, 'high')],
+    'agy': [('gemini-helium-medium', None), ('gemini-helium-high', None),
             ('gemini-4-neon-medium', None), ('gemini-4-neon-high', None)],
-    'agy-claude': [('claude-opus-5-5-medium', None), ('claude-opus-5-5-high', None)],
+    'agy-claude': [('claude-sonnet-5-5-high', None), ('claude-opus-5-5-medium', None),
+                   ('claude-opus-5-5-high', None)],
 }
 ROUTES = list(MODELS)  # tie-break order
 AGENT = {'claude': 'claude', 'codex': 'codex', 'agy': 'antigravity', 'agy-claude': 'antigravity'}
@@ -277,7 +279,9 @@ class Agy(Quota):
 
 
 def probe_agy():
-    """Return {route: bucket windows} for each paid Antigravity group; {} when absent, signed out, or free."""
+    """Return {route: bucket windows} for each paid Antigravity group; {} when absent, signed out, or free.
+
+    Free use is forbidden. The free plan has a weekly limit only, so a group needs a 5h limit too."""
     agy = shutil.which('agy')
     if not agy:
         return {}
@@ -319,11 +323,9 @@ def candidates(role, prefer, review_of, quota, route=None):
                   reverse=True)
 
 
-def launch_options(route, level, security, given):
-    """Return the agent options and the model the worker gets; security work uses Mythos in place of Fable."""
+def launch_options(route, level, given):
+    """Return the agent options and the model the worker gets."""
     model, effort = MODELS[route][level]
-    if security and model == FABLE:
-        model = MYTHOS
     options = ['--agent', AGENT[route]]
     if '--model' in given:
         return options, given[given.index('--model') + 1]
@@ -343,7 +345,7 @@ def start(args, given):
     for account in quota.values():
         account.renew()
     kind = 'review' if args.role == 'review' else 'work'
-    level = SIZES.index(args.size)
+    level = SIZES.index(args.size) + (args.role == 'plan')  # planning runs one tier up
     skipped, openings = [], []
     for route in candidates(args.role, args.prefer, args.review_of, quota, args.route):
         if route not in quota:
@@ -357,7 +359,7 @@ def start(args, given):
             skipped.append(note)
             openings += [opens] if opens else []
             continue
-        options, model = launch_options(route, level, args.security, given)
+        options, model = launch_options(route, level, given)
         hint = f' (review with --review-of {route} --size {args.size})' if kind == 'work' else ''
         print(f'switchboard: {model} on {route}{hint}; {note}'
               + (f"; skipped: {'; '.join(skipped)}" if skipped else ''), flush=True)
@@ -389,7 +391,6 @@ def main():
     begin = commands.add_parser('start')
     begin.add_argument('--role', choices=['plan', 'implement', 'research', 'review'], required=True)
     begin.add_argument('--size', choices=SIZES, default='normal')
-    begin.add_argument('--security', action='store_true')
     begin.add_argument('--prefer', choices=sorted(set(FAMILY.values())))
     begin.add_argument('--review-of', choices=ROUTES, metavar='ROUTE')
     begin.add_argument('--route', choices=ROUTES)

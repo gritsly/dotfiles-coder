@@ -54,6 +54,7 @@ Scaffolding means project workflow assets: skills, subagents, hooks, and plans u
 - Use ASD-STE100 Simplified Technical English (STE) for all responses.
 
 ## Session Scope
+- Never use Antigravity (`agy`) on a free plan. It is paid only when `agy usage --json` shows both a 5-hour and a weekly limit.
 - Work in the current session by default. Do not start workers or discover subscription accounts at session startup or for ordinary coding and review.
 - When the user invokes `switchboard` or explicitly asks to orchestrate a task with Orca workers, load that skill. The current session coordinates that task.
 - Discussing, reviewing, installing, or editing orchestration configuration does not request a run. Dispatched workers keep their assigned role and do not become coordinators.

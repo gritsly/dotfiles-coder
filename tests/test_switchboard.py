@@ -133,7 +133,7 @@ class RenewTest(unittest.TestCase):
         self.assertFalse(self.renew('codex', 98, 2, 2, allowed=False)[0].gate('review')[0])
 
     def test_start_renews_every_route_and_status_none(self):
-        args = types.SimpleNamespace(role='implement', size='normal', security=False, prefer=None,
+        args = types.SimpleNamespace(role='implement', size='normal', prefer=None,
                                      review_of=None, route='codex')
         for run, renewed in ((lambda: sb.start(args, []), True), (sb.status, False)):
             quota = {route: fixed(route) for route in ('claude', 'codex')}
@@ -157,7 +157,7 @@ def launched(args, quota, given=()):
             contextlib.redirect_stdout(io.StringIO()) as out:
         launch.side_effect = SystemExit(0)
         with contextlib.suppress(SystemExit):
-            sb.start(types.SimpleNamespace(**{'size': 'normal', 'security': False, 'prefer': None,
+            sb.start(types.SimpleNamespace(**{'size': 'normal', 'prefer': None,
                                               'review_of': None, 'route': None, **args}), list(given))
     return out.getvalue(), launch.call_args[0][1][3:] if launch.called else None
 
@@ -189,41 +189,41 @@ class RoutingTest(unittest.TestCase):
         self.assertEqual(sb.candidates('review', None, 'agy', quota), ['claude', 'agy-claude', 'codex'])
 
     def test_models_by_size(self):
-        self.assertEqual(sb.launch_options('claude', 1, False, []),
-                         (['--agent', 'claude', '--model', sb.OPUS, '--effort', 'high'], sb.OPUS))
-        self.assertEqual(sb.launch_options('codex', 3, False, []),
+        self.assertEqual(sb.launch_options('claude', 1, []),
+                         (['--agent', 'claude', '--model', sb.SONNET, '--effort', 'high'], sb.SONNET))
+        self.assertEqual(sb.launch_options('codex', 2, []),
                          (['--agent', 'codex', '--model', sb.ASTRA, '--effort', 'medium'], sb.ASTRA))
-        self.assertEqual(sb.launch_options('agy', 0, False, []),
-                         (['--agent', 'antigravity', '--model', 'gemini-4-hydrogen-medium'], 'gemini-4-hydrogen-medium'))
-        self.assertEqual(sb.launch_options('codex', 1, False, ['--model', 'x', '--effort', 'low']),
+        self.assertEqual(sb.launch_options('agy', 0, []),
+                         (['--agent', 'antigravity', '--model', 'gemini-helium-medium'], 'gemini-helium-medium'))
+        self.assertEqual(sb.launch_options('codex', 1, ['--model', 'x', '--effort', 'low']),
                          (['--agent', 'codex'], 'x'))
 
-    def test_claude_models_by_size(self):
-        self.assertEqual(sb.MODELS['claude'], [(sb.OPUS, 'medium'), (sb.OPUS, 'high'),
-                                               (sb.FABLE, 'medium'), (sb.FABLE, 'high')])
+    def test_claude_and_codex_tiers(self):
+        for route, low, high in (('claude', sb.SONNET, sb.OPUS), ('codex', sb.SOL, sb.ASTRA)):
+            self.assertEqual(sb.MODELS[route], [(low, 'medium'), (low, 'high'), (high, 'medium'), (high, 'high')])
 
-    def test_plan_uses_the_size_of_work(self):
-        _, command = launched({'role': 'plan', 'size': 'normal'}, quotas(claude=0, codex=0))
-        self.assertEqual(command[:4], ['--agent', 'claude', '--model', sb.OPUS])
-
-    def test_security_uses_mythos_in_place_of_fable(self):
-        work = [sb.launch_options('claude', level, True, [])[1] for level in range(len(sb.SIZES))]
-        self.assertEqual(work, [sb.OPUS, sb.OPUS, sb.MYTHOS, sb.MYTHOS])
-        self.assertEqual(sb.launch_options('codex', 3, True, [])[1], sb.ASTRA)
+    def test_only_plan_goes_one_tier_up(self):
+        for size, work, plan in zip(sb.SIZES, sb.MODELS['claude'], sb.MODELS['claude'][1:]):
+            for role, expected in (('implement', work), ('research', work), ('plan', plan)):
+                _, command = launched({'role': role, 'size': size}, quotas(claude=0, codex=0))
+                self.assertEqual((command[3], command[5]), expected, (role, size))
 
     def test_start_prints_review_hint(self):
         out, command = launched({'role': 'implement'}, quotas(claude=0, codex=0))
-        self.assertIn('claude-opus-5-5 on claude (review with --review-of claude --size normal)', out)
+        self.assertIn('claude-sonnet-5-6 on claude (review with --review-of claude --size normal)', out)
         self.assertEqual(command[:2], ['--agent', 'claude'])
 
     def test_start_skips_routes_without_a_model(self):
         quota = quotas(claude=0, codex=100, **{'agy-claude': 0})
-        out, command = launched({'role': 'review', 'review_of': 'codex', 'size': 'complex'}, quota)
-        self.assertEqual(command[:2], ['--agent', 'claude'])
-        quota['claude'] = fixed('claude', short=95)
-        out, command = launched({'role': 'review', 'review_of': 'codex', 'size': 'complex'}, quota)
+        out, command = launched({'role': 'plan', 'route': 'agy-claude', 'size': 'complex'}, quota)
         self.assertIsNone(command)
         self.assertIn('agy-claude has no model for this size', out)
+
+    def test_blocked_routes_report_the_next_opening(self):
+        quota = quotas(claude=0, codex=100)
+        quota['claude'] = fixed('claude', short=95)
+        out, command = launched({'role': 'review', 'review_of': 'codex'}, quota)
+        self.assertIsNone(command)
         self.assertIn('switchboard: next opening', out)
 
     def test_absent_explicit_route(self):
@@ -254,7 +254,7 @@ class AgyTest(unittest.TestCase):
 
     def test_free_signed_out_or_missing_is_omitted(self):
         free = {'command': {'data': {'groups': [
-            {'name': 'Gemini Models', 'buckets': [{'window': '5h', 'remaining_fraction': 1}]}]}}}
+            {'name': 'Gemini Models', 'buckets': [{'window': 'weekly', 'remaining_fraction': 1}]}]}}}
         self.assertEqual(self.probe(sb.json.dumps(free)), {})
         self.assertEqual(self.probe('Error: Please sign in to view account usage.'), {})
         self.assertEqual(self.probe('{}', returncode=1), {})

@@ -6,6 +6,8 @@ This repository keeps Coder's default home-directory files in place and applies 
 
 - `${CLAUDE_CONFIG_DIR:-~/.claude}/CLAUDE.md`
 - `${CODEX_HOME:-~/.codex}/AGENTS.override.md`, holding the personal rules followed by the team rules from `~/AGENTS.md`
+- `~/.gemini/GEMINI.md`, with the same content, for Antigravity
+- the Antigravity CLI `~/.local/bin/agy`, from the official installer, when it is absent. To use it, run `agy` and sign in to a paid plan. Do not use it on a free plan.
 - the global git `user.name`, and `user.email` from `DOTFILES_GIT_EMAIL` or else from the Claude Code login
 - the `switchboard` skill in `${CLAUDE_CONFIG_DIR:-~/.claude}/skills/switchboard`, and removes the earlier `hal` skill
 - `~/.zshrc.user`, sourced from the existing `~/.zshrc` after Oh My Zsh loads
