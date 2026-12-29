@@ -24,7 +24,7 @@ Use the Claude, Codex, and Antigravity subscriptions at a steady pace through th
 - Codex: `codex app-server`, `account/rateLimits/read`, with the current `CODEX_HOME`.
 - Claude: `GET https://api.anthropic.com/api/oauth/usage?cedar_ember=1&skip_spend=1` with the OAuth token from `$CLAUDE_CONFIG_DIR/.credentials.json`. The request uses Claude Code's User-Agent, because the server reports reset grants (`cedar_ember`) only to Claude Code. The weekly window is seven days.
 - Expired Claude token (HTTP 401): Switchboard never refreshes the token itself, because a refresh rotates the refresh token that Claude Code stores. It runs `claude -p /usage --no-session-persistence --setting-sources ''`, which refreshes the token under Claude Code's lock without a model request, and reads usage again. If that fails, Claude is unavailable.
-- Antigravity: `agy usage --json`. The group `Gemini Models` gives `agy` and `Claude and GPT models` gives `agy-claude`, each only when it has `5h` and `weekly` buckets with `remaining_fraction`. A missing CLI, a signed-out CLI, or a free plan omits the route. A missing `reset_time` (unused bucket) counts as a full window from now. The weekly window is seven days.
+- Antigravity: `agy usage --json`. The group `Gemini Models` gives `agy` and `Claude and GPT models` gives `agy-claude`, each only when it has `5h` and `weekly` buckets with `remaining_fraction`. A missing CLI, a signed-out CLI, or a free plan omits the route. Free use is forbidden. The free plan has a weekly limit only ([Antigravity plans](https://antigravity.google/docs/plans)), so the 5-hour bucket marks a paid plan. Google AI Plus also has a weekly limit only, so it is omitted too. A missing `reset_time` (unused bucket) counts as a full window from now. The weekly window is seven days.
 - Any other read error makes the route unavailable.
 
 ## Weekly pace and ranking
@@ -69,16 +69,16 @@ After the attempt, Switchboard reads usage again. If the read fails or Codex rep
 
 ## Models
 
-Each size gives a model of similar strength on each route, so a reviewer with the same `--size` matches the implementer. Every role, `plan` too, uses the model of its size. Use `frontier` only when there is a really good reason, not for routine work.
+Each size gives a model of similar strength on each route, so a reviewer with the same `--size` matches the implementer. The `plan` role runs one tier above its size. Only a `complex` plan reaches the top tier; `--size` cannot select it.
 
-| Size | Claude | Codex | Agy Gemini | Agy Claude |
-| --- | --- | --- | --- | --- |
-| `small` | Opus, medium | Sol, low | `gemini-4-hydrogen-medium` | `claude-opus-5-5-medium` |
-| `normal` | Opus, high | Sol, medium | `gemini-4-hydrogen-high` | `claude-opus-5-5-high` |
-| `complex` | Fable, medium | Sol, high | `gemini-4-neon-medium` | none |
-| `frontier` | Fable, high | Astra, medium | `gemini-4-neon-high` | none |
+| Tier | Implement, research, review | Plan | Claude | Codex | Agy Gemini | Agy Claude |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | `small` | none | Sonnet, medium | Sol, medium | `gemini-helium-medium` | `claude-sonnet-5-5-high` |
+| 2 | `normal` | `small` | Sonnet, high | Sol, high | `gemini-helium-high` | `claude-opus-5-5-medium` |
+| 3 | `complex` | `normal` | Opus, medium | Astra, medium | `gemini-4-neon-medium` | `claude-opus-5-5-high` |
+| top | none | `complex` | Opus, high | Astra, high | `gemini-4-neon-high` | none |
 
-`--security` puts Mythos in the place of Fable. Astra stops at medium effort, because higher effort uses the Codex limits too quickly. Antigravity model IDs carry the effort, so Switchboard passes no `--effort` for them. A route with no model for the size is skipped.
+Antigravity model IDs carry the effort, so Switchboard passes no `--effort` for them. A route with no model for the tier is skipped.
 
 The route line of a work start gives `--review-of ROUTE --size SIZE` for the review.
 

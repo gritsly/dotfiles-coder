@@ -42,7 +42,7 @@ initialize_orca_workspace_instance() {
 install_agent_instructions() {
     local instructions="$DOTFILES_DIR/AGENTS.md"
 
-    mkdir -p "$CLAUDE_CONFIG_DIR" "$CODEX_CONFIG_DIR"
+    mkdir -p "$CLAUDE_CONFIG_DIR" "$CODEX_CONFIG_DIR" "$HOME/.gemini"
     install -m 0644 "$instructions" "$CLAUDE_CONFIG_DIR/CLAUDE.md"
     # Codex reads one global file, and the override hides the image's team AGENTS.md link.
     # So write personal rules, then the team rules baked into the image at $HOME/AGENTS.md.
@@ -51,6 +51,8 @@ install_agent_instructions() {
         if [ -r "$HOME/AGENTS.md" ]; then echo; cat "$HOME/AGENTS.md"; fi
     } > "$CODEX_CONFIG_DIR/AGENTS.override.md"
     chmod 0644 "$CODEX_CONFIG_DIR/AGENTS.override.md"
+    # Antigravity reads one global file too.
+    install -m 0644 "$CODEX_CONFIG_DIR/AGENTS.override.md" "$HOME/.gemini/GEMINI.md"
 }
 
 setup_local_bin() {
@@ -81,6 +83,12 @@ install_switchboard_skill() {
     rm -rf "$CLAUDE_CONFIG_DIR/skills/hal" "$skill_dir"
     cp -R "$DOTFILES_DIR/skills/switchboard" "$skill_dir"
     chmod 0755 "$skill_dir/scripts/switchboard.py"
+}
+
+# Switchboard uses Antigravity only after a sign-in to a paid plan.
+install_antigravity_cli() {
+    [ -x "$LOCAL_BIN/agy" ] && return
+    curl -fsSL https://antigravity.google/cli/install.sh | sh
 }
 
 install_zsh_user_config() {
@@ -146,3 +154,5 @@ install_git_identity
 install_switchboard_skill
 install_zsh_user_config
 install_ssh_config
+# Last, so that a failed download does not stop the other steps.
+install_antigravity_cli
